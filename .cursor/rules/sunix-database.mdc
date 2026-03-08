@@ -1,0 +1,66 @@
+---
+description: Patrones de base de datos en SUNIX V2 - convenciones de schema Prisma, queries seguras y comandos de migración. Activar al trabajar con schema.prisma, PrismaService o queries.
+globs: **/*.prisma, packages/database/**, services/**/*.service.ts
+alwaysApply: false
+---
+
+# SUNIX V2 — Base de Datos (Prisma)
+
+**Schema único**: `packages/database/prisma/schema.prisma`. Nunca duplicar en servicios.
+
+---
+
+## Convenciones de Schema
+
+```prisma
+model User {
+  id        String     @id @default(uuid())   // UUID siempre
+  email     String     @unique
+  name      String?                            // nullable con ?
+  role      Role       @default(USER)
+  status    UserStatus @default(PENDING)
+  createdAt DateTime   @default(now())         // timestamps siempre
+  updatedAt DateTime   @updatedAt
+
+  subscriptions Subscription[]
+
+  @@index([email])                             // indexar campos de búsqueda frecuente
+  @@map("users")                               // tabla en snake_case
+}
+```
+
+**Reglas rápidas:**
+- IDs → `String @id @default(uuid())` siempre (nunca autoincrement)  
+- Soft delete → campo `status` con valor `INACTIVE`, nunca borrar usuarios  
+- Indexar → `userId` en todos los modelos con ownership, + campos en `WHERE` frecuentes
+
+---
+
+## Queries Seguras vs Inseguras
+
+```typescript
+// ✅ findFirst con userId (seguro para recursos de usuario)
+const account = await this.prisma.metaCopierAccount.findFirst({
+  where: { id: accountId, userId },
+});
+
+// ❌ findUnique sin userId (inseguro — cualquier usuario puede acceder)
+const account = await this.prisma.metaCopierAccount.findUnique({
+  where: { id: accountId },  // sin userId = potencial breach
+});
+```
+
+---
+
+## Comandos de Migración
+
+```bash
+# Desarrollo: crea y aplica migración
+pnpm --filter @sunix/database prisma migrate dev --name <nombre>
+
+# Producción: solo aplica, no genera
+pnpm --filter @sunix/database prisma migrate deploy
+
+# Regenerar cliente tras cambios en schema
+pnpm --filter @sunix/database prisma generate
+```

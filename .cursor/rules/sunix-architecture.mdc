@@ -1,0 +1,67 @@
+---
+description: Arquitectura de SUNIX V2 - servicios, puertos, packages compartidos y lo que pertenece a cada capa. Usar al crear servicios, configurar imports o agregar microservicios.
+globs: 
+alwaysApply: true
+---
+
+# SUNIX V2 — Arquitectura
+
+## Packages Internos — Cuándo Importar Cada Uno
+
+| Package | Import | Contiene |
+|---------|--------|---------|
+| `@sunix/shared` | Guards, decorators, eventos distribuidos, `JwtPayload`, `EventContext`, helpers de contexto, `CustomLogger` |
+| `@sunix/event-bus` | `EventBusService`, `EventBusModule` |
+| `@sunix/database` | `PrismaService`, `DatabaseModule` |
+
+**Regla**: `@sunix/shared` es el package más usado. `@sunix/event-bus` y `@sunix/database` son globales — se importan una vez en `app.module.ts`, nunca en módulos de dominio.
+
+---
+
+## Microservicios y Puertos
+
+| Servicio | Puerto Prod | Puerto Staging | Rol |
+|----------|------------|---------------|-----|
+| `api-gateway` | `3555` | `3666` | API pública, auth, users, subscriptions |
+| `whop-webhooks` | `3556` | `3667` | Ingesta de webhooks de Whop |
+| `metacopier` | `3557` | `3668` | Cuentas MT5 y copy trading |
+| `notifications` | `3558` | `3669` | Emails y campañas |
+| `admin` | `3559` | `3670` | Dashboard interno |
+| `frontend` | `5555` | `5666` | Next.js |
+
+**PostgreSQL y Redis corren en el HOST** (no en Docker). Los contenedores se conectan via `host.docker.internal`.
+
+---
+
+## Estructura de Carpetas de un Servicio
+
+```
+services/{service}/src/
+├── main.ts              # Bootstrap + guards globales (JwtAuthGuard, AutoOwnershipGuard)
+├── app.module.ts        # AuthModule + EventBusModule + DatabaseModule + módulos de dominio
+├── app.controller.ts    # Solo endpoint /health
+├── config/
+├── events/              # Eventos LOCALES nivel servicio (sin decorador)
+├── listeners/           # Listeners nivel servicio
+└── modules/{domain}/
+    ├── {domain}.module.ts
+    ├── {domain}.controller.ts
+    ├── {domain}.service.ts
+    ├── dto/
+    ├── events/          # Eventos LOCALES del dominio (sin decorador)
+    └── listeners/
+```
+
+---
+
+## Variables de Entorno Base (Requeridas por Todos los Servicios)
+
+```env
+SERVICE_NAME=api-gateway   # ← Requerido por EventBusService
+LOG_LEVEL=log              # error | warn | log | debug | verbose
+DATABASE_URL=postgresql://user:pass@host.docker.internal:5432/sunix
+REDIS_HOST=host.docker.internal
+REDIS_PORT=6379
+REDIS_DB=0                 # 0=prod, 1=staging
+JWT_SECRET=...
+```

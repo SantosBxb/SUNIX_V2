@@ -1,0 +1,99 @@
+---
+description: Convenciones específicas de SUNIX V2 - las reglas que NO son estándar de NestJS/TypeScript por defecto. Usar al crear archivos TypeScript en el proyecto.
+globs: services/**/*.ts, packages/**/*.ts, frontend/**/*.ts, frontend/**/*.tsx
+alwaysApply: false
+---
+
+# SUNIX V2 — Convenciones de Código
+
+> Solo las reglas **exclusivas de SUNIX**. Lo que TypeScript y NestJS ya imponen por defecto no está aquí.
+
+---
+
+## Nomenclatura de Archivos
+
+| Tipo | Patrón |
+|------|--------|
+| Evento | `{domain}-{action}.event.ts` |
+| Listener | `{domain}.listener.ts` |
+| DTO | `{action}.dto.ts` (ej: `create-checkout.dto.ts`) |
+| Test | `{file}.spec.ts` / `{domain}.e2e-spec.ts` |
+
+---
+
+## Reglas Específicas de SUNIX
+
+### Logging — Usar `Logger` de NestJS, NUNCA `console.log`
+
+```typescript
+// ✅ Correcto
+private readonly logger = new Logger(MiServicio.name);
+this.logger.log(`Suscripción activada para user ${userId}`);
+this.logger.error(`Fallo en pago: ${error.message}`, error.stack);
+
+// ❌ Prohibido
+console.log('algo');
+this.logger.log('Error');       // Sin contexto
+this.logger.log(`Key: ${apiKey}`);  // Datos sensibles
+```
+
+### DTOs — Siempre `class-validator` + `@ApiProperty`
+
+```typescript
+export class CreateCheckoutDto {
+  @ApiProperty({ description: 'ID del plan' })
+  @IsString()
+  @IsNotEmpty()
+  planId: string;
+
+  @ApiPropertyOptional({ description: 'Código de descuento' })
+  @IsString()
+  @IsOptional()
+  discountCode?: string;
+}
+
+// Update DTOs: siempre extender con PartialType
+export class UpdateCheckoutDto extends PartialType(CreateCheckoutDto) {}
+```
+
+### Eventos — Siempre Clases, Nunca Interfaces
+
+```typescript
+// ✅ Clase (permite decoradores y .name)
+export class SubscriptionActivatedEvent {
+  constructor(public readonly userId: string, ...) {}
+}
+
+// ❌ No usar interface para eventos
+export interface SubscriptionActivatedEvent { ... }
+```
+
+### Swagger en Cada Servicio HTTP
+
+```typescript
+// main.ts - obligatorio
+const config = new DocumentBuilder()
+  .setTitle('SUNIX {Service} API')
+  .setVersion('2.0')
+  .addBearerAuth()
+  .build();
+SwaggerModule.setup('api/docs', app, SwaggerModule.createDocument(app, config));
+```
+
+### Orden de Métodos en Services
+
+```typescript
+@Injectable()
+export class SomeService {
+  private readonly logger = new Logger(SomeService.name); // ← siempre presente
+
+  constructor(private readonly prisma: PrismaService, ...) {}
+
+  // 1. Métodos públicos primero (los que llama el controller)
+  async createOwned(...) { ... }
+  async findOneOwned(...) { ... }
+
+  // 2. Métodos privados al final
+  private validate(...) { ... }
+}
+```

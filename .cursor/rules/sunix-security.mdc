@@ -1,0 +1,128 @@
+---
+description: Reglas de seguridad CRÍTICAS - doble verificación de ownership, métodos *Owned(), EventContext obligatorio, 404 vs 403. Aplicar al crear o modificar controllers y services que accedan a recursos de usuarios.
+globs: services/**/*.controller.ts, services/**/*.service.ts
+alwaysApply: true
+---
+
+# SUNIX V2 — Seguridad ⚠️ CRÍTICO
+
+## Principio: Doble Verificación SIEMPRE
+
+```
+Guard (AutoOwnershipGuard)  →  Service con *Owned()
+     Capa 1                          Capa 2
+```
+
+**NUNCA confiar solo en el guard.** El service verifica de nuevo.
+
+---
+
+## Guards Globales en main.ts (Obligatorios, en este orden)
+
+```typescript
+app.useGlobalGuards(
+  new JwtAuthGuard(jwtService, reflector),       // 1. Auth
+  new AutoOwnershipGuard(reflector, prisma),     // 2. Ownership
+);
+```
+
+Al agregar un nuevo modelo con ownership → agregarlo al `resourceMap` de `AutoOwnershipGuard`:
+
+```typescript
+private readonly resourceMap = {
+  accountId:      { model: 'metaCopierAccount', userField: 'userId' },
+  subscriptionId: { model: 'subscription',       userField: 'userId' },
+  // ← Agregar aquí cada nuevo recurso
+};
+```
+
+---
+
+## Métodos *Owned() en Services (OBLIGATORIO)
+
+```typescript
+// ✅ Siempre filtrar por userId
+async findOneOwned(id: string, userId: string) {
+  const r = await this.prisma.model.findFirst({ where: { id, userId } });
+  if (!r) throw new NotFoundException('Recurso no encontrado');  // 404, no 403
+  return r;
+}
+
+async updateOwned(id: string, userId: string, dto: UpdateDto) {
+  await this.findOneOwned(id, userId);  // verificar ANTES de actualizar
+  return this.prisma.model.update({ where: { id }, data: dto });
+}
+
+async findAllOwned(userId: string) {
+  return this.prisma.model.findMany({ where: { userId } });
+}
+
+// ❌ PROHIBIDO — sin userId
+async findOne(id: string) { ... }   // NUNCA para recursos de usuario
+async findAll() { ... }              // NUNCA sin filtro
+```
+
+---
+
+## Controller: userId del Token, nunca del Body
+
+```typescript
+// ✅ Correcto
+@Get(':accountId')
+async getAccount(@Param('accountId') id: string, @User('sub') userId: string) {
+  return this.service.findOneOwned(id, userId);
+}
+
+// ❌ Vulnerabilidad
+async getAccount(@Body('userId') userId: string) { ... }  // manipulable
+```
+
+---
+
+## EventContext Obligatorio al Emitir Eventos
+
+```typescript
+import { buildContext, systemContext, webhookContext } from '@sunix/shared';
+
+// Desde un controller (usuario autenticado)
+const ctx = buildContext(user, request, { resourceType: 'Account', resourceId: id });
+await this.eventBus.send(new SomeEvent(...), ctx);
+
+// Desde un job/cron
+await this.eventBus.send(new SomeEvent(...), systemContext());
+
+// Desde un webhook handler
+await this.eventBus.send(new SomeEvent(...), webhookContext('whop'));
+```
+
+---
+
+## @SkipOwnership — Solo con @Roles('ADMIN')
+
+```typescript
+// ✅ OK
+@Roles('ADMIN') @UseGuards(RolesGuard)
+@SkipOwnership()
+async adminGetAccount() { ... }
+
+// ❌ NUNCA sin ADMIN
+@SkipOwnership()   // sin roles = vulnerabilidad crítica
+async getAccount() { ... }
+```
+
+---
+
+## Regla de Errores: 404 (no 403)
+
+Nunca revelar si un recurso existe. Siempre `NotFoundException`, nunca `ForbiddenException`.
+
+---
+
+## Checklist Rápido
+
+- [ ] `*Owned()` en todos los métodos de recursos de usuario
+- [ ] `userId` extraído de `@User('sub')`, nunca del body
+- [ ] `EventContext` en cada `eventBus.send()`
+- [ ] `NotFoundException` (no `ForbiddenException`) en ownership
+- [ ] Nuevo recurso → `resourceMap` de `AutoOwnershipGuard`
+- [ ] Admin bypass → `@Roles('ADMIN')` + `@SkipOwnership()` juntos

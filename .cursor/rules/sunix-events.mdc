@@ -1,0 +1,230 @@
+---
+description: Sistema de eventos híbrido de SUNIX V2 - cuándo usar @DistributedEvent vs @BroadcastEvent vs eventos locales, dónde ubicar cada tipo de evento, cómo usar send/emit/publish/broadcast, y el catálogo de eventos existentes. Usar al crear eventos, listeners o al emitir eventos.
+globs: packages/shared/src/events/**, services/**/events/**, services/**/listeners/**
+alwaysApply: false
+---
+
+# SUNIX V2 — Sistema de Eventos
+
+## Tipos de Eventos
+
+| Tipo | Ubicación | Decorador | Alcance |
+|------|-----------|-----------|---------|
+| **Distribuido** | `packages/shared/src/events/{domain}/` | `@DistributedEvent()` | Redis Streams → todos los microservicios |
+| **Broadcast** | `packages/shared/src/events/{domain}/` | `@BroadcastEvent()` | Local + Redis Streams → todos inc. emisor |
+| **Local** | `services/{svc}/src/events/` o `modules/{domain}/events/` | **Sin decorador** | Solo el proceso Node.js actual |
+
+**Regla principal:** Si está en `packages/shared/events/` → DEBE tener decorador. Si no tiene decorador → DEBE estar en el servicio.
+
+---
+
+## Cómo Definir Eventos
+
+### Evento Distribuido (packages/shared)
+
+```typescript
+// packages/shared/src/events/subscriptions/subscription-activated.event.ts
+import { DistributedEvent } from '../decorators';
+
+@DistributedEvent()
+export class SubscriptionActivatedEvent {
+  constructor(
+    public readonly subscriptionId: string,
+    public readonly userId: string,
+    public readonly planId: string,
+    public readonly whopMembershipId: string,
+  ) {}
+}
+```
+
+### Evento Broadcast (packages/shared)
+
+```typescript
+// packages/shared/src/events/metacopier/metacopier-account-created.event.ts
+import { BroadcastEvent } from '../decorators';
+
+@BroadcastEvent()
+export class MetaCopierAccountCreatedEvent {
+  constructor(
+    public readonly accountId: string,
+    public readonly userId: string,
+    public readonly login: string,
+  ) {}
+}
+```
+
+### Evento Local (dentro del servicio)
+
+```typescript
+// services/api-gateway/src/modules/auth/events/user-logged-in.event.ts
+// SIN decorador = LOCAL
+export class UserLoggedInEvent {
+  constructor(
+    public readonly userId: string,
+    public readonly ip: string,
+    public readonly userAgent: string,
+    public readonly timestamp: Date = new Date(),
+  ) {}
+}
+```
+
+> ⚠️ Usar **clases**, nunca interfaces, para eventos.
+
+---
+
+## Index Files Obligatorios
+
+Cada dominio en `packages/shared/src/events/` necesita su `index.ts`:
+
+```typescript
+// packages/shared/src/events/subscriptions/index.ts
+export * from './subscription-activated.event';
+export * from './subscription-cancelled.event';
+export * from './plan-upgraded.event';
+```
+
+Y el index raíz debe exportar todos los dominios:
+
+```typescript
+// packages/shared/src/events/index.ts
+export * from './decorators';
+export * from './types';
+export * from './whop';
+export * from './subscriptions';
+export * from './metacopier';
+export * from './notifications';
+```
+
+---
+
+## Cuándo Usar Cada Método de EventBusService
+
+| Método | Comportamiento | Cuándo usar |
+|--------|---------------|-------------|
+| `send(event, context)` | Lee el decorador automáticamente | **Caso normal** — deja que el decorador decida |
+| `emit(event, context)` | Solo local, ignora decorador | Forzar solo local aunque tenga `@DistributedEvent` |
+| `publish(event, context)` | Solo Redis, ignora decorador | Forzar solo Redis aunque sea evento local |
+| `broadcast(event, context)` | Local + Redis, ignora decorador | Forzar ambos siempre |
+
+### Tabla de comportamiento de `send()`
+
+| Decorador en el evento | `send()` hace |
+|------------------------|--------------|
+| Sin decorador (LOCAL) | Emite solo localmente |
+| `@DistributedEvent()` | Publica solo en Redis |
+| `@BroadcastEvent()` | Emite local + publica en Redis |
+
+---
+
+## Emitir Eventos
+
+```typescript
+import { EventBusService } from '@sunix/event-bus';
+import { SubscriptionActivatedEvent, buildContext } from '@sunix/shared';
+import { UserLoggedInEvent } from './events/user-logged-in.event';
+
+@Injectable()
+export class AuthService {
+  constructor(private readonly eventBus: EventBusService) {}
+
+  async login(credentials: LoginDto, user: JwtPayload, req: Request) {
+    // LOCAL (sin decorador) — no sale del proceso
+    const ctx = buildContext(user, req);
+    await this.eventBus.send(
+      new UserLoggedInEvent(user.sub, req.ip, req.headers['user-agent']),
+      ctx,
+    );
+  }
+}
+
+@Injectable()
+export class SubscriptionsService {
+  async activate(userId: string, planId: string, context: EventContext) {
+    const subscription = await this.prisma.subscription.create({ ... });
+    
+    // DISTRIBUTED (tiene @DistributedEvent) — va a Redis
+    await this.eventBus.send(
+      new SubscriptionActivatedEvent(subscription.id, userId, planId, subscription.whopMembershipId),
+      context,
+    );
+    return subscription;
+  }
+}
+```
+
+---
+
+## Crear Listeners
+
+```typescript
+// services/metacopier/src/listeners/subscription.listener.ts
+import { Injectable } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
+import { SubscriptionActivatedEvent, EventMetadata } from '@sunix/shared';
+
+@Injectable()
+export class SubscriptionListener {
+  constructor(private readonly accountsService: AccountsService) {}
+
+  @OnEvent(SubscriptionActivatedEvent.name)  // ← usar .name, no string literal
+  async handleSubscriptionActivated(
+    event: SubscriptionActivatedEvent,
+    metadata?: EventMetadata,  // Solo presente si viene de Redis
+  ) {
+    if (this.planIncludesMetaCopier(event.planId)) {
+      await this.accountsService.createForUser(event.userId, event.planId);
+    }
+  }
+}
+```
+
+### Registrar el Listener en el Módulo
+
+```typescript
+@Module({
+  providers: [SubscriptionListener],  // ← OBLIGATORIO registrar
+})
+export class MetaCopierModule {}
+```
+
+---
+
+## Catálogo de Eventos Existentes
+
+### Distribuidos (`packages/shared`)
+
+| Evento | Decorador | Emitido por | Escuchado por |
+|--------|-----------|-------------|---------------|
+| `WhopMembershipActivatedEvent` | `@DistributedEvent` | whop-webhooks | api-gateway |
+| `WhopMembershipCancelledEvent` | `@DistributedEvent` | whop-webhooks | api-gateway |
+| `WhopMembershipExpiredEvent` | `@DistributedEvent` | whop-webhooks | api-gateway |
+| `WhopPaymentReceivedEvent` | `@DistributedEvent` | whop-webhooks | api-gateway |
+| `WhopPaymentFailedEvent` | `@DistributedEvent` | whop-webhooks | api-gateway |
+| `SubscriptionActivatedEvent` | `@DistributedEvent` | api-gateway | metacopier, notifications |
+| `SubscriptionCancelledEvent` | `@DistributedEvent` | api-gateway | metacopier, notifications |
+| `PlanUpgradedEvent` | `@DistributedEvent` | api-gateway | metacopier |
+| `MetaCopierAccountCreatedEvent` | `@BroadcastEvent` | metacopier | metacopier, notifications |
+| `MetaCopierAccountFailedEvent` | `@BroadcastEvent` | metacopier | metacopier, notifications |
+| `EmailSentEvent` | `@DistributedEvent` | notifications | admin |
+| `CampaignCompletedEvent` | `@DistributedEvent` | notifications | admin |
+
+### Locales (dentro de cada servicio)
+
+| Evento | Servicio | Propósito |
+|--------|----------|-----------|
+| `UserLoggedInEvent` | api-gateway | Auditoría de acceso |
+| `CacheInvalidatedEvent` | api-gateway | Sincronización de cache |
+| `JobProgressEvent` | metacopier | Tracking interno |
+| `EmailQueuedEvent` | notifications | Estado interno de cola |
+
+---
+
+## Checklist para Nuevo Evento
+
+- [ ] ¿Es distribuido? → Crear en `packages/shared/src/events/{domain}/` con `@DistributedEvent` o `@BroadcastEvent`
+- [ ] ¿Es local? → Crear en `services/{svc}/src/events/` sin decorador
+- [ ] ¿Exportado en el `index.ts` del dominio?
+- [ ] ¿Exportado en el `index.ts` raíz de events? (solo si es distribuido)
+- [ ] ¿Listeners creados y registrados en los módulos correspondientes?
+- [ ] ¿`EventContext` incluido al emitir con `eventBus.send()`?
+- [ ] ¿Catálogo de eventos actualizado en este archivo?
